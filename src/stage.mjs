@@ -3,7 +3,7 @@ import { join, dirname, basename, resolve, relative } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { discoverCodex, readConversation, workspaceInventory, hash, inside, expand, localFileLinks, projectFileHref, rewriteFileLinks, LIMITS } from './codex.mjs';
-import { inspectTarget, makeThread, makeProject, attachmentRecord, projectDefaults, atomicJson } from './target.mjs';
+import { inspectTarget, makeThread, makeProject, attachmentRecord, projectDefaults, atomicJson, noProjectRoot } from './target.mjs';
 
 export const defaultJobRoot = () => join(homedir(), 'Library/Application Support/Threadlift/jobs');
 
@@ -69,16 +69,19 @@ export async function stageJob(index, t3Home, selections, { jobRoot = defaultJob
       const conversation = await readConversation(meta, index);
       if (conversation.isHelper) throw new Error('This is an internal Codex helper session. Import the main chat instead.');
       if (selected.sourceHash && selected.sourceHash !== conversation.sourceHash) throw new Error(`“${meta.title}” changed after preview. Review it again.`);
-      const rootValue = selected.root ?? (conversation.root || conversation.cwd);
+      const rootValue = selected.root ?? conversation.root;
       if (!rootValue) throw new Error(`Choose the current project folder for “${conversation.title}”.`);
       const root = expand(rootValue);
       if (!root || root === '/') throw new Error('Choose the project folder for this chat.');
       if (!(await lstat(root).catch(() => null))?.isDirectory()) throw new Error(`Project folder not found for “${conversation.title}”: ${root}. Locate its current path before importing.`);
       if ((await realpath(root)) !== resolve(root)) throw new Error('Choose the real project folder rather than a symlink.');
-      let projectId = projects.get(root);
+      const projectRoot = conversation.projectKind === 'none' ? await noProjectRoot(target) : root;
+      const projectTitle = conversation.projectKind === 'none' ? 'No project'
+        : conversation.projectTitle === 'Project folder unavailable' ? basename(root) : conversation.projectTitle;
+      let projectId = projects.get(projectRoot);
       if (!projectId) {
-        projectId = `threadlift-project-${randomUUID()}`; projects.set(root, projectId);
-        job.batch.projects.push(makeProject(projectId, root, basename(root)));
+        projectId = `threadlift-project-${randomUUID()}`; projects.set(projectRoot, projectId);
+        job.batch.projects.push(makeProject(projectId, projectRoot, projectTitle));
       }
       const defaults = projectDefaults(target.settings, projectId);
       const providerHome = await realpath(expand(defaults.codexHome || join(homedir(), '.codex'))).catch(() => null);
@@ -145,11 +148,16 @@ export async function stageJob(index, t3Home, selections, { jobRoot = defaultJob
         return { ...message, text };
       });
       const thread = makeThread({ ...conversation, messages }, projectId, root, attachments, defaults);
+      thread.projectRoot = projectRoot;
+      thread.projectKind = conversation.projectKind;
       historyBytes += Buffer.byteLength(JSON.stringify(thread));
       if (historyBytes > LIMITS.batchHistoryBytes) throw Object.assign(new Error('Selected history exceeds the 256 MiB event limit for one batch.'), { code: 'THREADLIFT_BATCH_LIMIT' });
       job.batch.threads.push(thread);
       job.sources.push({ id: conversation.id, title: conversation.title, sourceHash: conversation.sourceHash,
-        sourcePath: conversation.path, originalFolder: conversation.cwd, destinationFolder: root, messageCount: conversation.messages.length });
+        sourcePath: conversation.path, originalFolder: conversation.cwd, destinationFolder: root,
+        projectId, projectRoot, projectTitle: target.projects.find(p => p.id === projectId)?.title
+          || [...plannedProjects, ...job.batch.projects].find(p => p.aggregateId === projectId)?.payload.title || projectTitle,
+        projectKind: conversation.projectKind, messageCount: conversation.messages.length });
       await writeFile(join(directory, `conversation-${conversation.id}.json`), JSON.stringify({
         id: conversation.id, title: conversation.title, originalFolder: conversation.cwd, sourceHash: conversation.sourceHash,
         messages: conversation.messages.map(({ refs, response, ...m }) => m),

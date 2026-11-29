@@ -130,9 +130,14 @@ export async function discoverCodex(codexHome, { days = 30 } = {}) {
     const project = assignment?.projectKind === 'local' && typeof assignment.projectId === 'string' ? global['local-projects']?.[assignment.projectId] : undefined;
     const desktopRoot = Array.isArray(project?.rootPaths) ? project.rootPaths.find(p => typeof p === 'string' && isAbsolute(p) && p.trim()) : undefined;
     const cwd = row.cwd || meta.cwd || '';
-    const root = sqliteRoots.get(id) || desktopRoot || cwd;
+    const projectRoot = sqliteRoots.get(id) || desktopRoot || null;
+    const projectKind = projectRoot || row.project_id || assignment?.projectKind === 'local' ? 'project' : 'none';
+    const root = projectRoot || (projectKind === 'none' ? cwd : '');
+    const projectTitle = projectKind === 'none' ? 'No project'
+      : ((!sqliteRoots.has(id) || desktopRoot === projectRoot) && savedTitle(project?.name))
+        || basename(projectRoot || '') || 'Project folder unavailable';
     chats.push({ id, path, title: title || 'Untitled Codex chat', savedTitle: Boolean(title), isHelper: helperSource(meta.source ?? row.source), cwd, root,
-      projectTitle: project?.name || basename(root) || 'No project', assignment: sqliteRoots.has(id) ? 'database' : desktopRoot ? 'Codex desktop' : 'original folder',
+      projectRoot, projectKind, projectTitle, assignment: sqliteRoots.has(id) ? 'database' : desktopRoot ? 'Codex desktop' : 'original folder',
       model: row.model || null, createdAt: row.created_at ? iso(row.created_at) : meta.timestamp || updatedAt, updatedAt,
       archived: Boolean(row.archived), compressed: path.endsWith('.zst'), codexHome });
   }
@@ -277,7 +282,9 @@ export function rewriteFileLinks(text, cwd, recovered) {
 
 export async function readConversation(chat, index) {
   const { entries: records, meta, segments, count } = await recordsFor(chat, index);
-  chat = { ...chat, cwd: chat.cwd || meta.cwd || '', root: chat.root || meta.cwd || '', isHelper: meta.source == null ? chat.isHelper : helperSource(meta.source) };
+  chat = { ...chat, cwd: chat.cwd || meta.cwd || '',
+    root: chat.projectKind === 'none' ? (chat.root || meta.cwd || '') : (chat.root ?? meta.cwd ?? ''),
+    isHelper: meta.source == null ? chat.isHelper : helperSource(meta.source) };
   const messages = [], warnings = [];
   let model = chat.model;
   const add = (role, text, { record, cwd }, refs, response = false) => {
@@ -322,7 +329,9 @@ export async function readConversation(chat, index) {
     }
   }
   for (const asset of assets) if (asset.error) warnings.push(`${asset.name}: ${asset.error}`);
-  const origin = { id: chat.id, path: chat.path.replace(/\.zst$/, ''), cwd: chat.cwd, root: chat.root, title: chat.title, model, archived: chat.archived };
+  const origin = { id: chat.id, path: chat.path.replace(/\.zst$/, ''), cwd: chat.cwd, root: chat.root,
+    projectKind: chat.projectKind, projectRoot: chat.projectRoot, projectTitle: chat.projectTitle,
+    title: chat.title, model, archived: chat.archived };
   return { ...chat, model, messages, assets, warnings, sourceHash: hash(JSON.stringify([origin, segments, assets.map(a => [a.key, a.sha256 || a.error])])), recordCount: count };
 }
 
