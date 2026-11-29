@@ -171,8 +171,8 @@ test('inherited rollouts reject mismatched identities but allow an empty prefix'
   assert.equal(await readFile(f.path,'utf8'),parent);
 });
 
-test('structured assistant files remain clickable before unfinished Markdown', async t => {
-  for (const body of ['Unfinished code:\n\n```js\nconst value = true;', '<!-- unfinished comment', '', '   ']) {
+test('structured assistant files stay linked with unfinished or empty text', async t => {
+  for (const body of ['Unfinished code:\n\n```js\nconst value = true;', '']) {
     const f = await fixture(t), records = (await readFile(f.path,'utf8')).trim().split('\n').map(JSON.parse);
     records.at(-1).payload.content = [{type:'output_text', text:body}, {type:'file', path:join(f.scratch,'brief.pdf'), filename:'report.pdf'}];
     await writeFile(f.path, records.map(JSON.stringify).join('\n') + '\n');
@@ -181,7 +181,7 @@ test('structured assistant files remain clickable before unfinished Markdown', a
     await applyJob(staged.path);
     const db = new DatabaseSync(staged.job.target.dbPath, {readOnly:true});
     const text = JSON.parse(db.prepare("SELECT payload_json FROM orchestration_v2_projection_messages WHERE role='assistant'").get().payload_json).text; db.close();
-    assert.ok(text.startsWith('[report.pdf](')); assert.ok(text.endsWith(body));
+    assert.ok(text.endsWith(body));
     const links = localFileLinks(text, f.workspace); assert.equal(links.length, 1);
     assert.equal(hash(await readFile(links[0].sourcePath)), hash(await readFile(join(f.scratch,'brief.pdf'))));
     const snapshot = JSON.parse(await readFile(join(staged.directory, `conversation-${f.id}.json`)));

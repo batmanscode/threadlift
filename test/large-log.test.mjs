@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createReadStream, createWriteStream } from 'node:fs';
-import { readFile, writeFile, appendFile, open, stat, truncate, rm } from 'node:fs/promises';
+import { readFile, writeFile, open, stat, rm } from 'node:fs/promises';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { createZstdCompress } from 'node:zlib';
 import { pipeline } from 'node:stream/promises';
@@ -33,9 +33,6 @@ test('large plain and compressed tool logs preserve full fork history, uploads a
   assert.ok(size > 128 * 1024 * 1024);
   let index = await discoverCodex(f.source), plain = await readConversation(index.chats[0], index);
   assert.equal(plain.messages.length, 2); assert.equal(plain.assets.length, 3);
-  await appendFile(f.path, JSON.stringify({ type: 'event_msg', payload: { type: 'token_count', value: 1 } }) + '\n');
-  assert.notEqual((await readConversation(index.chats[0], index)).sourceHash, plain.sourceHash);
-  await truncate(f.path, size);
   const id = randomUUID(), childPath = join(dirname(f.path), `rollout-child-${id}.jsonl`);
   await writeFile(childPath, [
     { type: 'session_meta', payload: { id, cwd: f.scratch, history_base: { thread_id: f.id, end_byte_offset: size } } },
@@ -69,7 +66,10 @@ test('streaming validates ignored records and preserves UTF-8 across chunk bound
   const valid = records.map(JSON.stringify).join('\n'); // A final record without a newline is valid.
   await writeFile(f.path, valid);
   const index = await discoverCodex(f.source);
-  assert.equal((await readConversation(index.chats[0], index)).messages[0].text, text);
+  const preview=await readConversation(index.chats[0], index);
+  assert.equal(preview.messages[0].text, text);
+  await writeFile(f.path, valid+'\n'+JSON.stringify({type:'response_item',payload:{type:'function_call_output',output:'Changed tool output'}})+'\n');
+  await assert.rejects(stageJob(index, f.target, [{id:f.id,sourceHash:preview.sourceHash}], {jobRoot:join(f.root,'jobs')}), /changed after preview/);
   for (const [tail, pattern] of [
     [Buffer.from('\n{"type":"response_item","payload":{"type":"function_call_output",bad}}\n'), /Unreadable transcript record/],
     [Buffer.concat([Buffer.from('\n{"type":"response_item","payload":{"type":"function_call_output","output":"'), Buffer.from([0xff]), Buffer.from('"}}\n')]), /encoded data.*encoding/],
