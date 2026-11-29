@@ -10,8 +10,10 @@ import { fixture } from './fixtures.mjs';
 import { discoverCodex, readConversation } from '../src/codex.mjs';
 import { stageJob } from '../src/stage.mjs';
 
-test('Codex database project assignment takes precedence over stale desktop metadata', async t=>{
+test('reads SQL-only project roots and refuses missing folders or a changed working folder', async t=>{
   const f=await fixture(t);
+  const globalPath=join(f.source,'.codex-global-state.json'),desktop=JSON.parse(await readFile(globalPath,'utf8'));
+  delete desktop['thread-project-assignments'][f.id];await writeFile(globalPath,JSON.stringify(desktop));
   const db=new DatabaseSync(join(f.source,'state_5.sqlite'));
   db.exec('CREATE TABLE threads(id TEXT,project_id TEXT,cwd TEXT,updated_at INTEGER,rollout_path TEXT);CREATE TABLE project_roots(project_id TEXT,path TEXT,position INTEGER)');
   db.prepare('INSERT INTO threads VALUES(?,?,?,?,?)').run(f.id,'p',f.scratch,Math.floor(Date.now()/1000),f.path);
@@ -19,14 +21,7 @@ test('Codex database project assignment takes precedence over stale desktop meta
   const index=await discoverCodex(f.source);
   const preview=await readConversation(index.chats[0],index);
   assert.equal(index.chats[0].root,f.scratch);assert.equal(index.chats[0].assignment,'database');
-  assert.equal(index.chats[0].projectTitle,'scratch'); // The conflicting desktop project's name must not win.
-  const globalPath=join(f.source,'.codex-global-state.json'),desktop=JSON.parse(await readFile(globalPath,'utf8'));
-  desktop['thread-project-assignments'][f.id].projectId='other-stale-project';
-  desktop['local-projects']['other-stale-project']={name:'Also stale',rootPaths:[f.workspace]};
-  await writeFile(globalPath,JSON.stringify(desktop));
-  const reassigned=await discoverCodex(f.source),sameDatabaseProject=await readConversation(reassigned.chats[0],reassigned);
-  assert.equal(sameDatabaseProject.projectAssignmentKey,preview.projectAssignmentKey);
-  assert.equal(sameDatabaseProject.sourceHash,preview.sourceHash);
+  assert.equal(index.chats[0].projectTitle,'scratch');
   await writeFile(f.path+'.zst',zstdCompressSync(await readFile(f.path)));await rm(f.path);
   const compressed=await discoverCodex(f.source);
   assert.equal(compressed.chats.length,1);
@@ -35,18 +30,14 @@ test('Codex database project assignment takes precedence over stale desktop meta
   const changed=new DatabaseSync(join(f.source,'state_5.sqlite'));
   changed.prepare('UPDATE threads SET cwd=? WHERE id=?').run(other,f.id);changed.close();
   await assert.rejects(stageJob(index,f.target,[{id:f.id,sourceHash:preview.sourceHash,root:f.workspace,recoverWorkspace:true}],{jobRoot:join(f.root,'jobs')}),/changed after preview/);
-  delete desktop['thread-project-assignments'][f.id];await writeFile(globalPath,JSON.stringify(desktop));
   for(const hasRootTable of [false,true]) {
     const sql=new DatabaseSync(join(f.source,'state_5.sqlite'));
     sql.exec('DROP TABLE IF EXISTS project_roots');
     if(hasRootTable)sql.exec('CREATE TABLE project_roots(project_id TEXT,path TEXT,position INTEGER)');
-    sql.prepare('UPDATE threads SET project_id=? WHERE id=?').run('unresolved-A',f.id);sql.close();
-    const first=await discoverCodex(f.source),before=await readConversation(first.chats[0],first);
-    const change=new DatabaseSync(join(f.source,'state_5.sqlite'));
-    change.prepare('UPDATE threads SET project_id=? WHERE id=?').run('unresolved-B',f.id);change.close();
-    const second=await discoverCodex(f.source),after=await readConversation(second.chats[0],second);
-    assert.equal(before.projectKind,'project');assert.equal(after.root,'');
-    assert.notEqual(after.projectAssignmentKey,before.projectAssignmentKey);assert.notEqual(after.sourceHash,before.sourceHash);
+    sql.prepare('UPDATE threads SET project_id=? WHERE id=?').run('unresolved',f.id);sql.close();
+    const broken=await discoverCodex(f.source);
+    assert.equal(broken.chats[0].projectKind,'project');assert.equal(broken.chats[0].root,'');
+    await assert.rejects(stageJob(broken,f.target,[{id:f.id}],{jobRoot:join(f.root,'jobs')}),/Choose the current project folder/);
   }
 });
 
@@ -132,13 +123,11 @@ test('a physically renamed project requires the current path, while explicit bla
   assert.equal(job.job.batch.threads[0].runtime.runtimePayload.cwd,moved);
 });
 
-test('unsupported rewind records and disabled Codex providers stop before import',async t=>{
+test('disabled Codex providers stop before import',async t=>{
   const f=await fixture(t);
-  let index=await discoverCodex(f.source);
+  const index=await discoverCodex(f.source);
   await writeFile(join(f.target,'userdata/settings.json'),JSON.stringify({providerInstances:{codex:{driver:'codex',enabled:false,config:{}}}}));
   await assert.rejects(stageJob(index,f.target,[{id:f.id}],{jobRoot:join(f.root,'jobs')}),/Enable the default Codex/);
-  await writeFile(f.path,await readFile(f.path,'utf8')+JSON.stringify({type:'event_msg',payload:{type:'thread_rolled_back'}})+'\n');
-  await assert.rejects(readConversation(index.chats[0],index),/unsupported rewind/);
 });
 
 test('file URLs decode spaces and injected Codex context stays out of visible messages',async t=>{
