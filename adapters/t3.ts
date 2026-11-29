@@ -65,7 +65,9 @@ export async function applyBatch(dbPath: string, input: { projects: unknown[]; t
       for (const thread of input.threads) {
         const projectId = thread.events[0].payload.projectId;
         const projects = yield* sql`SELECT workspace_root FROM projection_projects WHERE project_id=${projectId} AND deleted_at IS NULL`;
-        if (projects.length !== 1 || projects[0].workspace_root !== thread.runtime.runtimePayload.cwd)
+        const projectRoot = thread.projectRoot ?? thread.runtime.runtimePayload.cwd;
+        if (projects.length !== 1 || projects[0].workspace_root !== projectRoot ||
+            (thread.events[0].payload.worktreePath ?? projectRoot) !== thread.runtime.runtimePayload.cwd)
           throw new Error('The selected project is missing or its folder changed. Rescan before importing.');
         const events = yield* Effect.forEach(thread.events, event => Schema.decodeUnknownEffect(OrchestrationV2DomainEventJson)(event));
         const provider = yield* Schema.decodeUnknownEffect(OrchestrationV2ProviderThreadJson)(thread.provider);
@@ -75,6 +77,10 @@ export async function applyBatch(dbPath: string, input: { projects: unknown[]; t
         // Read back projections inside the SAME transaction. A mismatch rolls back
         // the batch rather than restoring an old database over subsequent work.
         const id = thread.runtime.threadId;
+        const shells = yield* sql`SELECT project_id,payload_json FROM orchestration_v2_projection_threads WHERE thread_id=${id}`;
+        if (shells[0]?.project_id !== projectId ||
+            JSON.parse(shells[0]?.payload_json as string || '{}').worktreePath !== thread.events[0].payload.worktreePath)
+          throw new Error(`Project/folder verification failed: ${thread.title}`);
         const messages = yield* sql`SELECT payload_json FROM orchestration_v2_projection_messages WHERE thread_id=${id}`;
         const expected = thread.events.filter((e: any) => e.type === 'message.updated').map((e: any) => e.payload);
         const byId = new Map(messages.map((r: any) => { const m = JSON.parse(r.payload_json); return [m.id, m]; }));

@@ -69,6 +69,25 @@ export function acquireOwnership(state) {
 }
 export function releaseOwnership(lock) { try { lock.db.exec('ROLLBACK'); } finally { lock.db.close(); } }
 
+// T3 identifies its built-in No project group by this root. Each chat's actual
+// working folder lives on the thread, independently of the group's root.
+export async function noProjectRoot(target) {
+  try {
+    execFileSync('/usr/bin/git', ['-C', target.home, 'rev-parse', '--show-toplevel'], {
+      encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 5000, env: { ...process.env, LC_ALL: 'C' },
+    });
+  } catch (error) {
+    if (error.code !== 'ENOENT' && !(error.status === 128 && String(error.stderr).includes('not a git repository')))
+      throw new Error('Cannot check whether T3 supports No project in this profile.');
+    const root = join(target.home, 'scratch');
+    const stat = await lstat(root).catch(e => { if (e.code === 'ENOENT') return null; throw e; });
+    if (stat && (!stat.isDirectory() || await realpath(root) !== root))
+      throw new Error('Importing No project chats requires a regular T3 scratch folder, not a file or symlink.');
+    return root;
+  }
+  throw new Error('T3 disables No project when its data folder is inside a Git repository. Use a T3 profile outside that repository.');
+}
+
 export function makeThread(conversation, projectId, root, attachments, defaults) {
   const instance = 'codex', id = `import:${instance}:${conversation.id}`;
   const providerId = providerThreadId(instance, conversation.id);
@@ -77,7 +96,7 @@ export function makeThread(conversation, projectId, root, attachments, defaults)
   const updatedAt = conversation.messages.at(-1)?.createdAt || conversation.updatedAt;
   const app = { createdBy: 'system', creationSource: 'server', id, projectId, title: conversation.title,
     providerInstanceId: instance, modelSelection: { instanceId: instance, model: conversation.model || defaults.model },
-    runtimeMode: defaults.runtimeMode, interactionMode: 'default', branch: null, worktreePath: null,
+    runtimeMode: defaults.runtimeMode, interactionMode: 'default', branch: null, worktreePath: conversation.projectKind === 'none' ? root : null,
     linkedPullRequest: null, branchPullRequest: null, activeProviderThreadId: providerId, historyOrigin: 'v1_import',
     lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: id }, forkedFrom: null,
     createdAt, updatedAt, archivedAt: null, settledOverride: 'settled', settledAt: updatedAt, unsettledAt: null,
@@ -136,10 +155,15 @@ async function verifyWorkingFolder(root) {
 async function verifyDestinations(job, target) {
   for (const thread of job.batch.threads) {
     const root = thread.runtime.runtimePayload.cwd, id = thread.events[0].payload.projectId;
+    const projectRoot = thread.projectRoot ?? root;
     await verifyWorkingFolder(root);
+    if (thread.projectKind === 'none' && await noProjectRoot(target) !== projectRoot)
+      throw new Error('The No project group changed. Rescan before importing.');
     const existing = target.projects.find(p => p.id === id);
     const planned = job.batch.projects.find(p => p.aggregateId === id);
-    if ((!existing && !planned) || (existing && resolve(existing.root) !== resolve(root)))
+    if ((!existing && !planned) || (existing && resolve(existing.root) !== resolve(projectRoot)) ||
+        (planned && planned.payload.workspaceRoot !== projectRoot) ||
+        (thread.events[0].payload.worktreePath ?? projectRoot) !== root)
       throw new Error('A selected T3 project was removed or its folder changed. Rescan before importing.');
   }
   await verifyExistingFiles(job);
@@ -158,16 +182,18 @@ export async function verifyJob(job) {
       if (messages.length !== expected.length || expected.some(m => !byId.has(m.id) || byId.get(m.id).text !== m.text || JSON.stringify(byId.get(m.id).attachments) !== JSON.stringify(m.attachments))) throw new Error(`History readback mismatch: ${thread.title}`);
       const runtime = db.prepare('SELECT resume_cursor_json,runtime_payload_json FROM provider_session_runtime WHERE thread_id=?').get(thread.runtime.threadId);
       if (JSON.parse(runtime?.resume_cursor_json || '{}').threadId !== thread.sourceId || JSON.parse(runtime?.runtime_payload_json || '{}').cwd !== thread.runtime.runtimePayload.cwd) throw new Error(`Continuation binding mismatch: ${thread.title}`);
-      const project = db.prepare('SELECT workspace_root FROM projection_projects WHERE project_id=? AND deleted_at IS NULL').get(thread.events[0].payload.projectId);
-      if (project?.workspace_root !== thread.runtime.runtimePayload.cwd) throw new Error(`Active project readback mismatch: ${thread.title}`);
-      const app = db.prepare('SELECT project_id,active_provider_thread_id FROM orchestration_v2_projection_threads WHERE thread_id=?').get(thread.runtime.threadId);
+      const project = db.prepare('SELECT title,workspace_root FROM projection_projects WHERE project_id=? AND deleted_at IS NULL').get(thread.events[0].payload.projectId);
+      if (project?.workspace_root !== (thread.projectRoot ?? thread.runtime.runtimePayload.cwd)) throw new Error(`Active project readback mismatch: ${thread.title}`);
+      const app = db.prepare('SELECT project_id,active_provider_thread_id,payload_json FROM orchestration_v2_projection_threads WHERE thread_id=?').get(thread.runtime.threadId);
       const providers = db.prepare('SELECT payload_json FROM orchestration_v2_projection_provider_threads WHERE thread_id=?').all(thread.runtime.threadId).map(r => JSON.parse(r.payload_json));
       const items = db.prepare('SELECT count(*) AS n FROM orchestration_v2_projection_turn_items WHERE thread_id=?').get(thread.runtime.threadId).n;
       if (app?.project_id !== thread.events[0].payload.projectId || app?.active_provider_thread_id !== thread.provider.id ||
+          JSON.parse(app?.payload_json || '{}').worktreePath !== thread.events[0].payload.worktreePath ||
           providers.filter(p => p.nativeThreadRef?.nativeId === thread.sourceId && p.providerInstanceId === 'codex').length !== 1 || items !== expected.length)
         throw new Error(`Project/provider readback mismatch: ${thread.title}`);
       results.push({ sourceId: thread.sourceId, threadId: thread.runtime.threadId, title: thread.title, messages: messages.length,
-        history: 'verified', continuation: 'bound; follow-up not yet tested' });
+        projectId: app.project_id, projectTitle: thread.projectKind === 'none' ? 'No project' : project.title,
+        workingFolder: thread.runtime.runtimePayload.cwd, history: 'verified', continuation: 'bound; follow-up not yet tested' });
     }
   } finally { db.close(); }
   for (const file of job.files) {
@@ -247,6 +273,11 @@ export async function applyJob(jobPath, { waitMs = 20 * 60_000, onStatus = async
       try { await backup(source, journal.backupPath); } finally { source.close(); }
       journal.phase = 'copying'; await save();
       await status('importing', 'Importing the selected chats and files.');
+      if (job.batch.threads.some(t => t.projectKind === 'none')) {
+        const root = await noProjectRoot(target);
+        await mkdir(root, { mode: 0o700 }).catch(e => { if (e.code !== 'EEXIST') throw e; });
+        await verifyWorkingFolder(root);
+      }
       for (const [i,file] of job.files.entries()) { await installFile(file, i, job, journal, save); await afterFile?.(i); }
       for (const file of job.files) if (hash(await readFile(file.destination)) !== file.sha256) throw new Error(`File verification failed: ${file.displayName}`);
       // A rejected writer promise is not proof that its transaction rolled back.

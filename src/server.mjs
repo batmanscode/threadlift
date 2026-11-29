@@ -6,7 +6,7 @@ import { execFile, execFileSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { discoverCodex, readConversation, hash, expand } from './codex.mjs';
-import { inspectTarget, atomicJson, readAppVersion, versionWarnings } from './target.mjs';
+import { inspectTarget, atomicJson, readAppVersion, versionWarnings, noProjectRoot } from './target.mjs';
 import { jobLock } from './recovery.mjs';
 import { stageJobs, applyJobs } from './jobs.mjs';
 
@@ -70,7 +70,8 @@ export async function servePicker({ codexHome = join(homedir(), '.codex'), t3Hom
       pathContext: { home: homedir(), cwd: process.cwd() }, helperSessionsExcluded: index.chats.filter(c => c.isHelper).length + index.unavailableChats.filter(c => c.isHelper).length,
       unavailableChats: index.unavailableChats.filter(c => !c.isHelper && !target.owners[c.id]),
       chats: index.chats.filter(c => !c.isHelper).map(c => ({ id: c.id, title: c.title, root: c.root, cwd: c.cwd, updatedAt: c.updatedAt,
-        assignment: c.assignment, archived: c.archived, existing: target.owners[c.id] || null })), projects: target.projects });
+        assignment: c.assignment, projectKind: c.projectKind, projectTitle: c.projectTitle,
+        archived: c.archived, existing: target.owners[c.id] || null })), projects: target.projects });
   const service = await startHttp(token, async (path, method, data) => {
     if (path === '/api/state' && method === 'GET') return pickerState();
     if (path === '/api/folder' && method === 'POST') return { folderError: await folderError(data.root) };
@@ -87,10 +88,12 @@ export async function servePicker({ codexHome = join(homedir(), '.codex'), t3Hom
       const c = await readConversation(meta, current);
       if (c.isHelper) throw new Error('This is an internal Codex helper session. Import the main chat instead.');
       previewFailures.delete(c.id);
-      const folder = c.root || c.cwd;
+      if (c.projectKind === 'none') await noProjectRoot(target);
+      const folder = c.root ?? c.cwd;
       const problem = await folderError(folder);
       cache.set(c.id, { sourceHash: c.sourceHash, title: c.title });
-      return { id: c.id, title: c.title, sourceHash: c.sourceHash, cwd: c.cwd, root: c.root, messages: c.messages.length,
+      return { id: c.id, title: c.title, sourceHash: c.sourceHash, cwd: c.cwd, root: c.root,
+        projectKind: c.projectKind, projectTitle: c.projectTitle, messages: c.messages.length,
         folderError: problem,
         first: c.messages[0]?.text.slice(0,500), last: c.messages.at(-1)?.text.slice(0,500), warnings: c.warnings,
         assets: c.assets.map(({ bytes, value, ...asset }) => asset) };
