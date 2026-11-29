@@ -133,8 +133,11 @@ export async function discoverCodex(codexHome, { days = 30 } = {}) {
     const projectRoot = sqliteRoots.get(id) || desktopRoot || null;
     const projectKind = projectRoot || row.project_id || assignment?.projectKind === 'local' ? 'project' : 'none';
     const root = projectRoot || (projectKind === 'none' ? cwd : '');
+    const namedProject = [global['local-projects']?.[row.project_id], project].find(p =>
+      savedTitle(p?.name) && Array.isArray(p?.rootPaths) && projectRoot &&
+      p.rootPaths.some(path => typeof path === 'string' && isAbsolute(path) && resolve(path) === resolve(projectRoot)));
     const projectTitle = projectKind === 'none' ? 'No project'
-      : ((!sqliteRoots.has(id) || desktopRoot === projectRoot) && savedTitle(project?.name))
+      : savedTitle(namedProject?.name) || (!sqliteRoots.has(id) && savedTitle(project?.name))
         || basename(projectRoot || '') || 'Project folder unavailable';
     chats.push({ id, path, title: title || 'Untitled Codex chat', savedTitle: Boolean(title), isHelper: helperSource(meta.source ?? row.source), cwd, root,
       projectRoot, projectKind, projectTitle, assignment: sqliteRoots.has(id) ? 'database' : desktopRoot ? 'Codex desktop' : 'original folder',

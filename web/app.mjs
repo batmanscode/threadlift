@@ -55,8 +55,11 @@ async function selectChat(id, scanId, previous = null) {
     if(previous&&!previous.loading) {
       const oldKeys=new Set(previous.assets.map(a=>a.key));
       current.assetsSelected=new Set(detail.assets.filter(a=>!oldKeys.has(a.key)||previous.assetsSelected.has(a.key)).map(a=>a.key));
-      if(previous.destinationOverride){current.destination=previous.destination;current.destinationOverride=true;current.folderError=(await api('folder',{root:current.destination})).folderError;}
-      current.recoverWorkspace=previous.recoverWorkspace;
+      const sameSourceFolder=previous.projectKind===detail.projectKind&&previous.root===detail.root&&previous.cwd===detail.cwd;
+      if(sameSourceFolder) {
+        if(previous.destinationOverride){current.destination=previous.destination;current.destinationOverride=true;current.folderError=(await api('folder',{root:current.destination})).folderError;}
+        current.recoverWorkspace=previous.recoverWorkspace;
+      } else current.folderChoiceReset=Boolean(previous.destinationOverride||previous.recoverWorkspace);
     }
     if(selected.get(id)!==pending)return;
     selected.set(id,current);acceptMissingFiles=false;
@@ -170,7 +173,7 @@ async function applyFolder(c,root) {
   try {
     const result=await api('folder',{root});
     if(selected.get(c.id)!==c)return;
-    c.destination=root;c.destinationOverride=true;c.folderError=result.folderError;
+    c.destination=root;c.destinationOverride=true;c.folderError=result.folderError;c.folderChoiceReset=false;
     if(!wasProblem&&isFolderProblem(c))skipFolderProblems=false;
     if(wasProblem&&!isFolderProblem(c))acceptMissingFiles=false;
   } catch(e) {error(e.message);}
@@ -189,8 +192,9 @@ function renderProjectSummary() {
     const root=normalizedFolder(c.destination);if(!named.has(root))named.set(root,c);
   }
   const noProject=ready.filter(c=>c.projectKind==='none').length;
+  const refreshed=chats.filter(c=>c.folderChoiceReset);
   const added=[...named].filter(([root])=>!state.projects.some(p=>normalizedFolder(p.root)===root));
-  document.getElementById('project-summary').innerHTML=chats.length?`<div class="empty"><h3>Where your chats will go</h3><p>${noProject} ${noProject===1?'chat stays':'chats stay'} in No project. ${named.size} named ${named.size===1?'project':'projects'}: ${named.size-added.length} existing, ${added.length} new.</p>${chats.length>ready.length?`<p>${chats.length-ready.length} selected chats still need a valid working folder.</p>`:''}${added.length?`<details open><summary>New named projects (${added.length})</summary><ul class="result-notes">${added.map(([root,c])=>`<li><strong>${escape(destinationProject(c))}</strong><div class="path">${escape(root)}</div></li>`).join('')}</ul></details>`:'<p>No new named projects will be created.</p>'}</div>`:'';
+  document.getElementById('project-summary').innerHTML=chats.length?`<div class="empty"><h3>Where your chats will go</h3><p>${noProject} ${noProject===1?'chat stays':'chats stay'} in No project. ${named.size} named ${named.size===1?'project':'projects'}: ${named.size-added.length} existing, ${added.length} new.</p>${refreshed.length?`<details open><summary>Refreshed folder choices (${refreshed.length})</summary><p>The Codex project or working folder changed. Previous folder and workspace-copy choices were reset.</p><ul class="result-notes">${refreshed.map(c=>`<li><strong>${escape(c.title)}</strong><div class="path">${escape(c.destination)}</div></li>`).join('')}</ul></details>`:''}${chats.length>ready.length?`<p>${chats.length-ready.length} selected chats still need a valid working folder.</p>`:''}${added.length?`<details open><summary>New named projects (${added.length})</summary><ul class="result-notes">${added.map(([root,c])=>`<li><strong>${escape(destinationProject(c))}</strong><div class="path">${escape(root)}</div></li>`).join('')}</ul></details>`:'<p>No new named projects will be created.</p>'}</div>`:'';
 }
 function updateSelectionSummary() {
   const included=importChats(),skipped=skipFolderProblems?folderProblems().length:0;

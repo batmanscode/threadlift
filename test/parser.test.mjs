@@ -19,6 +19,7 @@ test('Codex database project assignment takes precedence over stale desktop meta
   const index=await discoverCodex(f.source);
   const preview=await readConversation(index.chats[0],index);
   assert.equal(index.chats[0].root,f.scratch);assert.equal(index.chats[0].assignment,'database');
+  assert.equal(index.chats[0].projectTitle,'scratch'); // The conflicting desktop project's name must not win.
   await writeFile(f.path+'.zst',zstdCompressSync(await readFile(f.path)));await rm(f.path);
   const compressed=await discoverCodex(f.source);
   assert.equal(compressed.chats.length,1);

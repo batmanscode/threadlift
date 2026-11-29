@@ -49,8 +49,15 @@ test('distinct No project folders share one native group across batches and keep
     const group = i <= 21 ? nativeScratch : i <= 23 ? moved : f.workspace;
     chats.push({ id, cwd, group, html, override: i === 21 ? remappedFolder : undefined });
   }
+  // The first chat in this named group has only the database assignment.
+  delete desktop['thread-project-assignments'][f.ids[22]];
+  const sourceDb = join(f.source, 'state_5.sqlite'), source = new DatabaseSync(sourceDb);
+  source.exec('CREATE TABLE threads(id TEXT,project_id TEXT,cwd TEXT,updated_at INTEGER,rollout_path TEXT);CREATE TABLE project_roots(project_id TEXT,path TEXT,position INTEGER)');
+  source.prepare('INSERT INTO threads VALUES(?,?,?,?,?)').run(f.ids[22], 'moved', join(f.scratch, 'old-session-22'), Math.floor(Date.now()/1000), f.paths[22]);
+  source.prepare('INSERT INTO project_roots VALUES(?,?,?)').run('moved', moved, 0);
+  source.close();
   await writeFile(globalPath, JSON.stringify(desktop));
-  const sourcePaths = [...f.paths, globalPath], sourceHashes = await Promise.all(sourcePaths.map(p => readFile(p).then(hash)));
+  const sourcePaths = [...f.paths, globalPath, sourceDb], sourceHashes = await Promise.all(sourcePaths.map(p => readFile(p).then(hash)));
   const index = await discoverCodex(f.source, { days: 0 });
   const selections = chats.map(({ id, override }) => ({ id, root: override }));
   const staged = await stageJobs(index, f.target, selections, options);
