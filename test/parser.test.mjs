@@ -20,6 +20,13 @@ test('Codex database project assignment takes precedence over stale desktop meta
   const preview=await readConversation(index.chats[0],index);
   assert.equal(index.chats[0].root,f.scratch);assert.equal(index.chats[0].assignment,'database');
   assert.equal(index.chats[0].projectTitle,'scratch'); // The conflicting desktop project's name must not win.
+  const globalPath=join(f.source,'.codex-global-state.json'),desktop=JSON.parse(await readFile(globalPath,'utf8'));
+  desktop['thread-project-assignments'][f.id].projectId='other-stale-project';
+  desktop['local-projects']['other-stale-project']={name:'Also stale',rootPaths:[f.workspace]};
+  await writeFile(globalPath,JSON.stringify(desktop));
+  const reassigned=await discoverCodex(f.source),sameDatabaseProject=await readConversation(reassigned.chats[0],reassigned);
+  assert.equal(sameDatabaseProject.projectAssignmentKey,preview.projectAssignmentKey);
+  assert.equal(sameDatabaseProject.sourceHash,preview.sourceHash);
   await writeFile(f.path+'.zst',zstdCompressSync(await readFile(f.path)));await rm(f.path);
   const compressed=await discoverCodex(f.source);
   assert.equal(compressed.chats.length,1);
@@ -28,6 +35,19 @@ test('Codex database project assignment takes precedence over stale desktop meta
   const changed=new DatabaseSync(join(f.source,'state_5.sqlite'));
   changed.prepare('UPDATE threads SET cwd=? WHERE id=?').run(other,f.id);changed.close();
   await assert.rejects(stageJob(index,f.target,[{id:f.id,sourceHash:preview.sourceHash,root:f.workspace,recoverWorkspace:true}],{jobRoot:join(f.root,'jobs')}),/changed after preview/);
+  delete desktop['thread-project-assignments'][f.id];await writeFile(globalPath,JSON.stringify(desktop));
+  for(const hasRootTable of [false,true]) {
+    const sql=new DatabaseSync(join(f.source,'state_5.sqlite'));
+    sql.exec('DROP TABLE IF EXISTS project_roots');
+    if(hasRootTable)sql.exec('CREATE TABLE project_roots(project_id TEXT,path TEXT,position INTEGER)');
+    sql.prepare('UPDATE threads SET project_id=? WHERE id=?').run('unresolved-A',f.id);sql.close();
+    const first=await discoverCodex(f.source),before=await readConversation(first.chats[0],first);
+    const change=new DatabaseSync(join(f.source,'state_5.sqlite'));
+    change.prepare('UPDATE threads SET project_id=? WHERE id=?').run('unresolved-B',f.id);change.close();
+    const second=await discoverCodex(f.source),after=await readConversation(second.chats[0],second);
+    assert.equal(before.projectKind,'project');assert.equal(after.root,'');
+    assert.notEqual(after.projectAssignmentKey,before.projectAssignmentKey);assert.notEqual(after.sourceHash,before.sourceHash);
+  }
 });
 
 test('reads a compressed fork with an inherited byte prefix and rejects incomplete boundaries',async t=>{

@@ -76,7 +76,7 @@ function fallbackTitle(messages) {
 export async function discoverCodex(codexHome, { days = 30 } = {}) {
   if (!Number.isSafeInteger(days) || days < 0) throw new Error('Days must be a nonnegative whole number (0 includes all local chats).');
   codexHome = await realpath(expand(codexHome));
-  const rows = new Map(), sqliteRoots = new Map();
+  const rows = new Map(), sqliteProjects = new Map();
   let db;
   try {
     const databasePath = join(codexHome, 'state_5.sqlite');
@@ -84,8 +84,16 @@ export async function discoverCodex(codexHome, { days = 30 } = {}) {
     if (db) {
     for (const row of db.prepare('SELECT * FROM threads ORDER BY updated_at DESC LIMIT ?').all(LIMITS.sourceFiles)) rows.set(row.id, row);
     const tables = db.prepare("SELECT name FROM sqlite_schema WHERE type='table'").all().map(r => r.name);
-    if (tables.includes('project_roots')) for (const row of db.prepare('SELECT threads.id, project_roots.path FROM threads JOIN project_roots ON threads.project_id=project_roots.project_id ORDER BY project_roots.position').all())
-      if (typeof row.path === 'string' && !sqliteRoots.has(row.id)) sqliteRoots.set(row.id, row.path);
+    if (db.prepare('PRAGMA table_info(threads)').all().some(column => column.name === 'project_id')) {
+      const query = tables.includes('project_roots')
+        ? 'SELECT threads.id,threads.project_id,project_roots.path FROM threads LEFT JOIN project_roots ON threads.project_id=project_roots.project_id WHERE threads.project_id IS NOT NULL ORDER BY project_roots.position'
+        : 'SELECT id,project_id,NULL AS path FROM threads WHERE project_id IS NOT NULL';
+      for (const row of db.prepare(query).all()) {
+        const previous = sqliteProjects.get(row.id);
+        if (!previous || (previous.root === null && typeof row.path === 'string'))
+          sqliteProjects.set(row.id, { id: row.project_id, root: typeof row.path === 'string' ? row.path : null });
+      }
+    }
     }
   } catch (e) { throw new Error(`Cannot read the Codex index safely: ${e.message}`); }
   finally { db?.close(); }
@@ -127,20 +135,26 @@ export async function discoverCodex(codexHome, { days = 30 } = {}) {
     let meta;
     try { meta = await sessionMetadata(path); } catch (error) { inaccessible(error); continue; }
     const assignment = global['thread-project-assignments']?.[id];
+    const databaseProject = sqliteProjects.get(id), databaseId = databaseProject?.id ?? row.project_id ?? null;
     const project = assignment?.projectKind === 'local' && typeof assignment.projectId === 'string' ? global['local-projects']?.[assignment.projectId] : undefined;
     const desktopRoot = Array.isArray(project?.rootPaths) ? project.rootPaths.find(p => typeof p === 'string' && isAbsolute(p) && p.trim()) : undefined;
     const cwd = row.cwd || meta.cwd || '';
-    const projectRoot = sqliteRoots.get(id) || desktopRoot || null;
-    const projectKind = projectRoot || row.project_id || assignment?.projectKind === 'local' ? 'project' : 'none';
+    const projectRoot = databaseProject?.root || desktopRoot || null;
+    const projectKind = projectRoot || databaseId || assignment?.projectKind === 'local' ? 'project' : 'none';
+    // Storage can change without reassignment. With no root, retain both IDs so
+    // a different unresolved assignment cannot inherit a manual folder choice.
+    const projectAssignmentKey = JSON.stringify(databaseProject?.root ? ['resolved', databaseId]
+      : desktopRoot ? ['resolved', assignment.projectId]
+      : ['unresolved', databaseId, assignment?.projectKind === 'local' ? assignment.projectId ?? null : null]);
     const root = projectRoot || (projectKind === 'none' ? cwd : '');
-    const namedProject = [global['local-projects']?.[row.project_id], project].find(p =>
+    const namedProject = [global['local-projects']?.[databaseId], project].find(p =>
       savedTitle(p?.name) && Array.isArray(p?.rootPaths) && projectRoot &&
       p.rootPaths.some(path => typeof path === 'string' && isAbsolute(path) && resolve(path) === resolve(projectRoot)));
     const projectTitle = projectKind === 'none' ? 'No project'
-      : savedTitle(namedProject?.name) || (!sqliteRoots.has(id) && savedTitle(project?.name))
+      : savedTitle(namedProject?.name) || (typeof databaseProject?.root !== 'string' && savedTitle(project?.name))
         || basename(projectRoot || '') || 'Project folder unavailable';
     chats.push({ id, path, title: title || 'Untitled Codex chat', savedTitle: Boolean(title), isHelper: helperSource(meta.source ?? row.source), cwd, root,
-      projectRoot, projectKind, projectTitle, assignment: sqliteRoots.has(id) ? 'database' : desktopRoot ? 'Codex desktop' : 'original folder',
+      projectRoot, projectKind, projectAssignmentKey, projectTitle, assignment: typeof databaseProject?.root === 'string' ? 'database' : desktopRoot ? 'Codex desktop' : 'original folder',
       model: row.model || null, createdAt: row.created_at ? iso(row.created_at) : meta.timestamp || updatedAt, updatedAt,
       archived: Boolean(row.archived), compressed: path.endsWith('.zst'), codexHome });
   }
@@ -333,7 +347,7 @@ export async function readConversation(chat, index) {
   }
   for (const asset of assets) if (asset.error) warnings.push(`${asset.name}: ${asset.error}`);
   const origin = { id: chat.id, path: chat.path.replace(/\.zst$/, ''), cwd: chat.cwd, root: chat.root,
-    projectKind: chat.projectKind, projectRoot: chat.projectRoot, projectTitle: chat.projectTitle,
+    projectKind: chat.projectKind, projectAssignmentKey: chat.projectAssignmentKey, projectRoot: chat.projectRoot, projectTitle: chat.projectTitle,
     title: chat.title, model, archived: chat.archived };
   return { ...chat, model, messages, assets, warnings, sourceHash: hash(JSON.stringify([origin, segments, assets.map(a => [a.key, a.sha256 || a.error])])), recordCount: count };
 }

@@ -55,7 +55,7 @@ async function selectChat(id, scanId, previous = null) {
     if(previous&&!previous.loading) {
       const oldKeys=new Set(previous.assets.map(a=>a.key));
       current.assetsSelected=new Set(detail.assets.filter(a=>!oldKeys.has(a.key)||previous.assetsSelected.has(a.key)).map(a=>a.key));
-      const sameSourceFolder=previous.projectKind===detail.projectKind&&previous.root===detail.root&&previous.cwd===detail.cwd;
+      const sameSourceFolder=previous.projectKind===detail.projectKind&&previous.projectAssignmentKey===detail.projectAssignmentKey&&previous.root===detail.root&&previous.cwd===detail.cwd;
       if(sameSourceFolder) {
         if(previous.destinationOverride){current.destination=previous.destination;current.destinationOverride=true;current.folderError=(await api('folder',{root:current.destination})).folderError;}
         current.recoverWorkspace=previous.recoverWorkspace;
