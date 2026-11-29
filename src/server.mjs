@@ -70,7 +70,7 @@ export async function servePicker({ codexHome = join(homedir(), '.codex'), t3Hom
       pathContext: { home: homedir(), cwd: process.cwd() }, helperSessionsExcluded: index.chats.filter(c => c.isHelper).length + index.unavailableChats.filter(c => c.isHelper).length,
       unavailableChats: index.unavailableChats.filter(c => !c.isHelper && !target.owners[c.id]),
       chats: index.chats.filter(c => !c.isHelper).map(c => ({ id: c.id, title: c.title, root: c.root, cwd: c.cwd, updatedAt: c.updatedAt,
-        assignment: c.assignment, projectKind: c.projectKind, projectTitle: c.projectTitle,
+        assignment: c.assignment, projectKind: c.projectKind, projectAssignmentKey: c.projectAssignmentKey, projectTitle: c.projectTitle,
         archived: c.archived, existing: target.owners[c.id] || null })), projects: target.projects });
   const service = await startHttp(token, async (path, method, data) => {
     if (path === '/api/state' && method === 'GET') return pickerState();
@@ -93,7 +93,7 @@ export async function servePicker({ codexHome = join(homedir(), '.codex'), t3Hom
       const problem = await folderError(folder);
       cache.set(c.id, { sourceHash: c.sourceHash, title: c.title });
       return { id: c.id, title: c.title, sourceHash: c.sourceHash, cwd: c.cwd, root: c.root,
-        projectKind: c.projectKind, projectTitle: c.projectTitle, messages: c.messages.length,
+        projectKind: c.projectKind, projectAssignmentKey: c.projectAssignmentKey, projectTitle: c.projectTitle, messages: c.messages.length,
         folderError: problem,
         first: c.messages[0]?.text.slice(0,500), last: c.messages.at(-1)?.text.slice(0,500), warnings: c.warnings,
         assets: c.assets.map(({ bytes, value, ...asset }) => asset) };

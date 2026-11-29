@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { readFile, readdir, rm, mkdir, writeFile } from 'node:fs/promises';
 import vm from 'node:vm';
+import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { folderFixture } from './folder-fixture.mjs';
@@ -71,6 +72,42 @@ test('rescanning keeps valid folder choices but resets them when the source assi
   records[0].payload.cwd=otherCwd;
   await writeFile(f.path,records.map(JSON.stringify).join('\n')+'\n');
   current=await refresh();checkReset(otherProject);
+  await chooseOverride();
+  const sameProjectKey=current.projectAssignmentKey,sameProjectHash=current.sourceHash;
+  const databasePath=join(f.source,'state_5.sqlite'),database=new DatabaseSync(databasePath);
+  database.exec('CREATE TABLE threads(id TEXT,project_id TEXT,cwd TEXT,updated_at INTEGER,rollout_path TEXT);CREATE TABLE project_roots(project_id TEXT,path TEXT,position INTEGER)');
+  database.prepare('INSERT INTO threads VALUES(?,?,?,?,?)').run(f.id,assignment.projectId,otherCwd,Math.floor(Date.now()/1000),f.path);
+  database.prepare('INSERT INTO project_roots VALUES(?,?,?)').run(assignment.projectId,otherProject,0);database.close();
+  current=await refresh();
+  assert.equal(current.projectAssignmentKey,sameProjectKey);assert.equal(current.sourceHash,sameProjectHash);
+  assert.equal(current.destination,override);assert.equal(current.recoverWorkspace,true);
+  await rm(databasePath);
+  const savedProject=structuredClone(desktop['local-projects'][assignment.projectId]);
+  for(const withRecords of [true,false]) {
+    desktop['thread-project-assignments'][f.id]=assignment;
+    if(withRecords) {
+      desktop['local-projects'][assignment.projectId]={name:'Shared unresolved title',rootPaths:[]};
+      desktop['local-projects'].unresolved={name:'Shared unresolved title',rootPaths:[]};
+    } else { delete desktop['local-projects'][assignment.projectId];delete desktop['local-projects'].unresolved; }
+    await writeFile(globalPath,JSON.stringify(desktop));current=await refresh();await chooseOverride();
+    if(withRecords) {
+      desktop['local-projects'][assignment.projectId].name='Renamed unresolved title';
+      desktop['local-projects'].unresolved.name='Renamed unresolved title';
+      await writeFile(globalPath,JSON.stringify(desktop));current=await refresh();
+      assert.equal(current.destination,override);assert.equal(current.recoverWorkspace,true);
+    }
+    const before=current;
+    desktop['thread-project-assignments'][f.id]={projectKind:'local',projectId:'unresolved'};
+    await writeFile(globalPath,JSON.stringify(desktop));
+    await assert.rejects(stageJobs(await discoverCodex(f.source),f.target,[{id:f.id,root:override,sourceHash:before.sourceHash,recoverWorkspace:true}],{jobRoot:join(f.root,'stale-jobs')}),/changed after preview/);
+    current=await refresh();checkReset('');
+    assert.equal(current.projectTitle,before.projectTitle);assert.notEqual(current.projectAssignmentKey,before.projectAssignmentKey);
+    assert.notEqual(current.sourceHash,before.sourceHash);assert.ok(current.folderError);
+  }
+  desktop['thread-project-assignments'][f.id]=assignment;
+  desktop['local-projects'][assignment.projectId]=savedProject;
+  await writeFile(globalPath,JSON.stringify(desktop));current=await refresh();
+  assert.equal(current.destination,otherProject);assert.equal(current.recoverWorkspace,false);
   const index=await discoverCodex(f.source),sourceHash=hash(await readFile(f.path));
   const staged=await stageJobs(index,f.target,[{id:f.id,root:current.destination,sourceHash:current.sourceHash,assets:[...current.assetsSelected],recoverWorkspace:current.recoverWorkspace}],{jobRoot:join(f.root,'jobs')});
   assert.equal(staged.job.sources[0].destinationFolder,otherProject);
