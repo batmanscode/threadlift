@@ -1,12 +1,85 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { readFile, readdir, rm } from 'node:fs/promises';
+import { readFile, readdir, rm, mkdir, writeFile } from 'node:fs/promises';
+import vm from 'node:vm';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { folderFixture } from './folder-fixture.mjs';
-import { hash } from '../src/codex.mjs';
+import { fixture } from './fixtures.mjs';
+import { hash, discoverCodex } from '../src/codex.mjs';
 import { inspectTarget } from '../src/target.mjs';
+import { servePicker } from '../src/server.mjs';
+import { stageJobs, applyJobs } from '../src/jobs.mjs';
+
+test('rescanning keeps valid folder choices but resets them when the source assignment or working folder changes', async t => {
+  const f = await fixture(t), globalPath = join(f.source, '.codex-global-state.json');
+  const desktop = JSON.parse(await readFile(globalPath, 'utf8'));
+  const assignment = desktop['thread-project-assignments'][f.id];
+  delete desktop['thread-project-assignments'][f.id];
+  await writeFile(globalPath, JSON.stringify(desktop));
+  const override = join(f.root, 'corrected-folder'), otherProject = join(f.root, 'other-project'), otherCwd = join(f.root, 'other-original-folder');
+  await Promise.all([override, otherProject, otherCwd].map(path => mkdir(path)));
+  await writeFile(join(otherCwd, 'workspace-copy.txt'), 'Do not copy a different workspace under the old choice.');
+  const picker = await servePicker({ codexHome:f.source, t3Home:f.target, openBrowser:false, reopen:false });
+  t.after(() => new Promise(resolve => picker.server.close(resolve)));
+  const [base, token] = picker.url.split('#');
+  const call = async (path, data) => {
+    const response = await fetch(base+'api/'+path, { method:data?'POST':'GET', headers:{ Authorization:'Bearer '+token, 'Content-Type':'application/json' }, body:data?JSON.stringify(data):undefined });
+    assert.equal(response.status,200);return response.json();
+  };
+  // Exercise the shipped picker code against its real API without opening a browser in CI.
+  const nodes = new Map();
+  const document = { getElementById(id) {
+    if(!nodes.has(id))nodes.set(id,{ value:'', innerHTML:'', textContent:'', addEventListener(){}, querySelectorAll(){return[];} });
+    return nodes.get(id);
+  }, querySelectorAll(){return[];} };
+  const context = vm.createContext({ document, location:{hash:'#'+token,pathname:'/'}, sessionStorage:{getItem(){return token;},setItem(){}}, history:{replaceState(){}}, fetch:(path,options)=>fetch(new URL(path,base),options), setTimeout });
+  const script = (await readFile(new URL('../web/app.mjs',import.meta.url),'utf8')).replace(/\nrefresh\(\);\s*$/,'');
+  vm.runInContext(script+'\nglobalThis.picker={selectChat,applyFolder,selected,setState:value=>state=value};',context);
+  const ui = context.picker;
+  const refresh = async () => {
+    const state=await call('scan',{}),previous=ui.selected.get(f.id);ui.setState(state);
+    await ui.selectChat(f.id,state.scanId,previous);return ui.selected.get(f.id);
+  };
+  let current=await refresh();
+  current.assetsSelected.delete(current.assets[0].key);
+  const chosen=[...current.assetsSelected];
+  const chooseOverride = async () => { await ui.applyFolder(current,override);current.recoverWorkspace=true; };
+  await chooseOverride();
+  current=await refresh();
+  assert.equal(current.destination,override);assert.equal(current.recoverWorkspace,true);
+  desktop['thread-project-assignments'][f.id]=assignment;
+  await writeFile(globalPath,JSON.stringify(desktop));
+  current=await refresh();
+  const checkReset = folder => {
+    assert.equal(current.destination,folder);assert.equal(current.destinationOverride,undefined);
+    assert.equal(current.recoverWorkspace,false);assert.equal(current.folderChoiceReset,true);
+    assert.deepEqual([...current.assetsSelected],chosen);
+  };
+  checkReset(f.workspace);
+  await chooseOverride();
+  desktop['local-projects'][assignment.projectId].name='Renamed display title';
+  await writeFile(globalPath,JSON.stringify(desktop));
+  current=await refresh();
+  assert.equal(current.destination,override);assert.equal(current.recoverWorkspace,true);
+  desktop['local-projects'][assignment.projectId].rootPaths=[otherProject];
+  await writeFile(globalPath,JSON.stringify(desktop));
+  current=await refresh();checkReset(otherProject);
+  await chooseOverride();
+  const records=(await readFile(f.path,'utf8')).trim().split('\n').map(JSON.parse);
+  records[0].payload.cwd=otherCwd;
+  await writeFile(f.path,records.map(JSON.stringify).join('\n')+'\n');
+  current=await refresh();checkReset(otherProject);
+  const index=await discoverCodex(f.source),sourceHash=hash(await readFile(f.path));
+  const staged=await stageJobs(index,f.target,[{id:f.id,root:current.destination,sourceHash:current.sourceHash,assets:[...current.assetsSelected],recoverWorkspace:current.recoverWorkspace}],{jobRoot:join(f.root,'jobs')});
+  assert.equal(staged.job.sources[0].destinationFolder,otherProject);
+  const receipt=await applyJobs(staged.path),target=await inspectTarget(f.target);
+  assert.equal(target.projects.length,1);assert.equal(target.projects[0].root,otherProject);
+  assert.equal(target.projects[0].title,'Renamed display title');assert.equal(receipt.fileCounts.workspace,0);
+  assert.equal(hash(await readFile(f.path)),sourceHash);
+  assert.deepEqual(await readdir(override),[]);
+});
 
 test('folder omissions require explicit previewed choices and remain retryable after verified import', async t => {
   let child, f;
