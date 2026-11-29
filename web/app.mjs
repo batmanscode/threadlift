@@ -30,11 +30,12 @@ function picker() {
 }
 function updateControls() {
   const checking=[...selected.values()].some(c=>c.checkingFolder);
-  document.getElementById('select-all').disabled=busy||selectingAll;
+  const reading=[...selected.values()].some(c=>c.loading);
+  document.getElementById('select-all').disabled=busy||selectingAll||checking||reading;
   document.getElementById('clear-selection').disabled=busy||selectingAll||(!selected.size&&!selectionErrors.size);
   document.getElementById('cancel-selection').hidden=!selectingAll;
   document.getElementById('prepare').disabled=busy||selectingAll||checking||!importChats().length||[...selected.values()].some(c=>c.loading)||(selectionErrors.size>0&&!acceptSkippedChats)||(!skipFolderProblems&&folderProblems().length>0)||(missingAssets().length>0&&!acceptMissingFiles);
-  document.querySelectorAll('[data-root],[data-asset],[data-recover],[data-folder-choice],[data-apply-folder],#skip-folder-problems,#accept-missing,#accept-skipped-chats').forEach(input=>input.disabled=busy||selectingAll||checking);
+  document.querySelectorAll('[data-root],[data-asset],[data-recover],[data-folder-choice],[data-apply-folder],#skip-folder-problems,#accept-missing,#accept-skipped-chats').forEach(input=>input.disabled=busy||selectingAll||checking||reading);
 }
 const isFolderProblem = c => !c.loading && (!c.destination.trim() || normalizedFolder(c.destination)==='/' || Boolean(c.folderError));
 const folderProblems = () => [...selected.values()].filter(isFolderProblem);
@@ -68,7 +69,7 @@ async function selectChat(id, scanId, previous = null) {
   }
 }
 async function selectAllMissing() {
-  if(busy||selectingAll)return;
+  if(busy||selectingAll||[...selected.values()].some(c=>c.checkingFolder||c.loading))return;
   selectingAll=true; stopSelection=false; bulkMode=true; acceptSkippedChats=false; skipFolderProblems=false; acceptMissingFiles=false; selectionErrors.clear(); updateControls();
   document.getElementById('bulk-status').textContent='Scanning all dates…';
   try {
