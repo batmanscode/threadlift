@@ -6,3 +6,4 @@ button:not(:disabled),summary{cursor:pointer}button.primary:hover:not(:disabled)
 
 .file-note{font-size:12px;margin-top:6px}
 .bulk-actions{display:flex;gap:10px;flex-wrap:wrap;margin:22px 0 8px}#bulk-status{font-size:14px;margin-top:12px}#bulk-reviews{margin:0}#bulk-reviews>summary{padding:20px;background:var(--panel);border:1px solid var(--line);border-radius:8px;margin-bottom:16px;font-weight:600}
+.folder-choice{display:grid;gap:8px;margin-top:16px;padding-top:14px;border-top:1px solid var(--line);overflow-wrap:anywhere}.folder-choice label>span{display:block;font-size:12px;margin-bottom:5px}.folder-choice button{justify-self:start}.folder-choice small{color:inherit}

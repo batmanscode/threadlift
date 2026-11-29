@@ -49,6 +49,13 @@ export async function findApp(explicit) {
   for (const path of candidates) if ((await lstat(path).catch(() => null))?.isDirectory()) { readAppVersion(path); return path; }
   return null;
 }
+async function folderError(value) {
+  if (typeof value !== 'string' || !value.trim() || expand(value) === '/') return 'Choose an existing project folder.';
+  const path = expand(value);
+  if (!(await lstat(path).catch(() => null))?.isDirectory()) return 'The folder is missing. Choose its current location.';
+  if (await realpath(path) !== path) return 'Choose the real project folder rather than a symlink.';
+  return null;
+}
 export async function servePicker({ codexHome = join(homedir(), '.codex'), t3Home = join(homedir(), '.t3'), days = 30,
   appPath, jobRoot, port = 0, openBrowser = true, directWorker = false, reopen = true } = {}) {
   let index = await discoverCodex(codexHome, { days }), target = await inspectTarget(t3Home), scanId = randomUUID(), scanDays = days;
@@ -66,6 +73,7 @@ export async function servePicker({ codexHome = join(homedir(), '.codex'), t3Hom
         assignment: c.assignment, archived: c.archived, existing: target.owners[c.id] || null })), projects: target.projects });
   const service = await startHttp(token, async (path, method, data) => {
     if (path === '/api/state' && method === 'GET') return pickerState();
+    if (path === '/api/folder' && method === 'POST') return { folderError: await folderError(data.root) };
     if (path === '/api/scan' && method === 'POST') {
       if (preparing) throw new Error('An import is already being prepared.');
       index = await discoverCodex(index.codexHome, { days: 0 }); target = await inspectTarget(target.home);
@@ -78,12 +86,12 @@ export async function servePicker({ codexHome = join(homedir(), '.codex'), t3Hom
       const meta = current.chats.find(c => c.id === data.id); if (!meta) throw new Error('Chat not found. Rescan first.');
       const c = await readConversation(meta, current);
       if (c.isHelper) throw new Error('This is an internal Codex helper session. Import the main chat instead.');
-      cache.set(c.id, c.sourceHash);
       previewFailures.delete(c.id);
       const folder = c.root || c.cwd;
-      const folderError = !folder ? 'Choose the current project folder.' : !(await lstat(folder).catch(() => null))?.isDirectory() ? 'The recorded folder is missing. Choose its current location.' : null;
+      const problem = await folderError(folder);
+      cache.set(c.id, { sourceHash: c.sourceHash, title: c.title });
       return { id: c.id, title: c.title, sourceHash: c.sourceHash, cwd: c.cwd, root: c.root, messages: c.messages.length,
-        folderError,
+        folderError: problem,
         first: c.messages[0]?.text.slice(0,500), last: c.messages.at(-1)?.text.slice(0,500), warnings: c.warnings,
         assets: c.assets.map(({ bytes, value, ...asset }) => asset) };
       } catch (error) {
@@ -93,16 +101,25 @@ export async function servePicker({ codexHome = join(homedir(), '.codex'), t3Hom
     }
     if (path === '/api/prepare' && method === 'POST') {
       if (preparing) throw new Error('An import is already being prepared.');
-      if (!Array.isArray(data.selections) || data.selections.some(s => !s || !cache.has(s.id) || cache.get(s.id) !== s.sourceHash)) throw new Error('Preview each selected chat again before preparing.');
+      if (!Array.isArray(data.selections) || data.selections.some(s => !s || !cache.has(s.id) || cache.get(s.id).sourceHash !== s.sourceHash)) throw new Error('Preview each selected chat again before preparing.');
       const omittedIds = data.omittedChats || [], failures = new Map([...previewFailures, ...index.unavailableChats.map(c => [c.id, c])]);
       if (!Array.isArray(omittedIds) || omittedIds.some(id => typeof id !== 'string' || !failures.has(id) || data.selections.some(s => s.id === id))) throw new Error('Invalid omitted-chat list. Rescan before importing.');
       if (omittedIds.length && data.acceptOmitted !== true) throw new Error('Review and acknowledge the chats that could not be selected.');
+      const folderOmissions = data.omittedFolderChats || [], omitted = [...new Set(omittedIds)].map(id => failures.get(id));
+      if (!Array.isArray(folderOmissions) || folderOmissions.some(c => !c || typeof c.id !== 'string' || typeof c.root !== 'string' || !cache.has(c.id) || cache.get(c.id).sourceHash !== c.sourceHash || omittedIds.includes(c.id) || data.selections.some(s => s.id === c.id)) || new Set(folderOmissions.map(c => c.id)).size !== folderOmissions.length)
+        throw new Error('Invalid skipped-folder chat list. Review these chats again.');
+      if (folderOmissions.length && data.acceptFolderOmissions !== true) throw new Error('Confirm which chats to skip because of their folders.');
       preparing = true;
       try {
+        for (const chat of folderOmissions) {
+          const problem = await folderError(chat.root);
+          if (!problem) throw new Error('A skipped chat now has an available folder. Review its folder before preparing.');
+          omitted.push({ id: chat.id, title: cache.get(chat.id).title, error: `Skipped by user: ${problem}` });
+        }
         const staged = await stageJobs(index, target.home, data.selections, { jobRoot, acceptMissing: data.acceptMissing === true });
         staged.job.browserToken = randomToken(); staged.job.appPath = app; staged.job.reopen = reopen;
         staged.job.compatibilityWarnings = [...new Set([...staged.job.compatibilityWarnings, ...warnings])];
-        staged.job.omittedChats = [...new Set(omittedIds)].map(id => failures.get(id));
+        staged.job.omittedChats = omitted;
         await atomicJson(staged.path, staged.job);
         const worker = directWorker ? await runWorker(staged.path, { cleanupMs: 120_000 }) : await launchWorker(staged.path);
         setTimeout(() => service.server.close(), 250);
