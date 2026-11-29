@@ -9,16 +9,20 @@ import { hash } from '../src/codex.mjs';
 import { inspectTarget } from '../src/target.mjs';
 
 test('folder omissions require explicit previewed choices and remain retryable after verified import', async t => {
-  const f = await folderFixture(t), sources = await Promise.all(f.paths.map(p => readFile(p).then(hash)));
-  const child = spawn(process.execPath, ['--input-type=module', '-e', `
+  let child, f;
+  t.after(async () => {
+    if (child && child.exitCode === null && child.signalCode === null) {
+      await new Promise(resolve => { child.once('exit', resolve); if (!child.kill()) resolve(); });
+    }
+    if (f) await rm(join(process.env.HOME, 'Library/Application Support/Threadlift/worker-locks', hash(f.target)), { recursive: true, force: true });
+  });
+  f = await folderFixture(t);
+  const sources = await Promise.all(f.paths.map(p => readFile(p).then(hash)));
+  child = spawn(process.execPath, ['--input-type=module', '-e', `
     import { servePicker } from './src/server.mjs';
     const picker = await servePicker({ codexHome:process.argv[1], t3Home:process.argv[2], jobRoot:process.argv[3], openBrowser:false, reopen:false, directWorker:true });
     console.log(picker.url);
   `, f.source, f.target, join(f.root, 'jobs')], { stdio: ['ignore', 'pipe', 'inherit'] });
-  t.after(async () => {
-    child.kill();
-    await rm(join(process.env.HOME, 'Library/Application Support/Threadlift/worker-locks', hash(f.target)), { recursive: true, force: true });
-  });
   const url = await new Promise((resolve, reject) => {
     child.stdout.once('data', data => resolve(String(data).trim()));
     child.once('error', reject); child.once('exit', code => reject(new Error(`Picker exited: ${code}`)));

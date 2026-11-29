@@ -116,7 +116,7 @@ The build checks the exact release commits in [`adapters/t3-releases.json`](adap
 
 ### Verification
 
-Recorded automated baseline: Threadlift `0.1.10` with separate pinned T3 Code `0.1.12` and `0.1.13` fixtures.
+Recorded automated baseline: Threadlift `0.1.11` with separate pinned T3 Code `0.1.12` and `0.1.13` fixtures.
 
 | Area | Status | Evidence and limits |
 | --- | --- | --- |
@@ -128,7 +128,7 @@ Recorded automated baseline: Threadlift `0.1.10` with separate pinned T3 Code `0
 
 The bulk picker was also checked in the browser on a synthetic profile: 21 missing chats and 63 files selected by one action across all dates, an unreadable chat explicitly omitted, two automatic batches verified. A subsequent helper-exclusion check selected and imported three regular chats with five files while excluding three internal helpers; the saved desktop title and unnamed-chat fallbacks appeared in the picker and verified receipt. These checks did not exercise the desktop app lifecycle.
 
-The missing-folder browser check exercised skip/undo, an all-skipped selection remaining disabled, inline folder correction, preserved missing-file acknowledgment, and a verified import whose receipt named both folder and unreadable-chat omissions.
+The missing-folder browser check exercised skip/undo, an all-skipped selection remaining disabled, inline folder correction, preserved missing-file acknowledgment, and a verified import whose receipt named both folder and unreadable-chat omissions. A delayed-response check also verified that folder choices survive validation, additional chat previews and a subsequent rescan; conflicting controls stay disabled while those requests finish.
 
 The historical client checks were not rerun for every subsequent patch. This evidence covers the tested paths, not every possible Codex history, provider configuration, or future T3 version.
 
