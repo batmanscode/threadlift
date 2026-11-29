@@ -4,7 +4,7 @@ if (token) sessionStorage.setItem('threadlift-token',token);
 history.replaceState(null,'',location.pathname);
 const escape = value => String(value ?? '').replace(/[&<>"']/g,c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const selected = new Map(), selectionErrors = new Map();
-let state, busy = false, selectingAll = false, bulkMode = false, stopSelection = false, acceptSkippedChats = false;
+let state, busy = false, selectingAll = false, bulkMode = false, stopSelection = false, acceptSkippedChats = false, skipFolderProblems = false, acceptMissingFiles = false;
 const bytes = n => n < 1024 ? `${n} B` : n < 1048576 ? `${Math.round(n/1024)} KB` : `${(n/1048576).toFixed(1)} MB`;
 async function api(path, data) {
   const response = await fetch('/api/'+path,{ method:data === undefined?'GET':'POST',headers:{Authorization:'Bearer '+token,...(data===undefined?{}:{'Content-Type':'application/json'})},body:data===undefined?undefined:JSON.stringify(data) });
@@ -22,19 +22,24 @@ function picker() {
   document.getElementById('prepare').addEventListener('click',prepare);
   document.getElementById('select-all').addEventListener('click',selectAllMissing);
   document.getElementById('clear-selection').addEventListener('click',()=>{
-    selected.clear(); selectionErrors.clear(); bulkMode=false; acceptSkippedChats=false;
+    selected.clear(); selectionErrors.clear(); bulkMode=false; acceptSkippedChats=false; skipFolderProblems=false; acceptMissingFiles=false;
     document.getElementById('bulk-status').textContent=''; renderSelectionErrors(); renderChats(); renderReviews();
   });
   document.getElementById('cancel-selection').addEventListener('click',()=>{ stopSelection=true; });
   updateControls();
 }
 function updateControls() {
+  const checking=[...selected.values()].some(c=>c.checkingFolder);
   document.getElementById('select-all').disabled=busy||selectingAll;
   document.getElementById('clear-selection').disabled=busy||selectingAll||(!selected.size&&!selectionErrors.size);
   document.getElementById('cancel-selection').hidden=!selectingAll;
-  document.getElementById('prepare').disabled=busy||selectingAll||!selected.size||[...selected.values()].some(c=>c.loading)||(selectionErrors.size>0&&!acceptSkippedChats)||[...selected.values()].some(c=>!c.loading&&(!c.destination.trim()||c.folderError));
-  document.querySelectorAll('[data-root],[data-asset],[data-recover],#accept-missing,#accept-skipped-chats').forEach(input=>input.disabled=busy||selectingAll);
+  document.getElementById('prepare').disabled=busy||selectingAll||checking||!importChats().length||[...selected.values()].some(c=>c.loading)||(selectionErrors.size>0&&!acceptSkippedChats)||(!skipFolderProblems&&folderProblems().length>0)||(missingAssets().length>0&&!acceptMissingFiles);
+  document.querySelectorAll('[data-root],[data-asset],[data-recover],[data-folder-choice],[data-apply-folder],#skip-folder-problems,#accept-missing,#accept-skipped-chats').forEach(input=>input.disabled=busy||selectingAll||checking);
 }
+const isFolderProblem = c => !c.loading && (!c.destination.trim() || normalizedFolder(c.destination)==='/' || Boolean(c.folderError));
+const folderProblems = () => [...selected.values()].filter(isFolderProblem);
+const importChats = () => [...selected.values()].filter(c=>!c.loading&&(!skipFolderProblems||!isFolderProblem(c)));
+const missingAssets = () => importChats().flatMap(c=>c.assets.filter(a=>a.error&&c.assetsSelected.has(a.key)));
 function renderSelectionErrors() {
   document.getElementById('selection-errors').innerHTML=selectionErrors.size?`<div class="notice"><p>${selectionErrors.size} ${selectionErrors.size===1?'chat':'chats'} could not be selected and will not be imported.</p><ul class="result-notes">${[...selectionErrors.values()].map(e=>`<li><strong>${escape(e.title)}</strong>: ${escape(e.message)}</li>`).join('')}</ul><label class="checkline"><input type="checkbox" id="accept-skipped-chats" ${acceptSkippedChats?'checked':''}><span>Continue with these chats omitted.</span></label></div>`:'';
   document.getElementById('accept-skipped-chats')?.addEventListener('change',event=>{acceptSkippedChats=event.target.checked;updateControls();});
@@ -45,13 +50,16 @@ async function selectChat(id, scanId, previous = null) {
     const detail=await api('preview',{id,...(scanId?{scanId}:{})});
     if(selected.get(id)!==pending)return;
     const listing=state.chats.find(c=>c.id===id);if(listing)listing.title=detail.title;
-    selected.set(id,{...detail,assetsSelected:new Set(detail.assets.map(a=>a.key)),destination:detail.root||detail.cwd||'',recoverWorkspace:false});
+    const current={...detail,assetsSelected:new Set(detail.assets.map(a=>a.key)),destination:detail.root||detail.cwd||'',recoverWorkspace:false};
     if(previous&&!previous.loading) {
-      const current=selected.get(id), oldKeys=new Set(previous.assets.map(a=>a.key));
+      const oldKeys=new Set(previous.assets.map(a=>a.key));
       current.assetsSelected=new Set(detail.assets.filter(a=>!oldKeys.has(a.key)||previous.assetsSelected.has(a.key)).map(a=>a.key));
-      if(previous.destinationOverride){current.destination=previous.destination;current.destinationOverride=true;current.folderError=current.destination.trim()?null:'Choose the current project folder.';}
+      if(previous.destinationOverride){current.destination=previous.destination;current.destinationOverride=true;current.folderError=(await api('folder',{root:current.destination})).folderError;}
       current.recoverWorkspace=previous.recoverWorkspace;
     }
+    if(selected.get(id)!==pending)return;
+    selected.set(id,current);acceptMissingFiles=false;
+    if(isFolderProblem(current))skipFolderProblems=false;
     selectionErrors.delete(id);
   } catch(e) {
     if(selected.get(id)!==pending)return;
@@ -61,7 +69,7 @@ async function selectChat(id, scanId, previous = null) {
 }
 async function selectAllMissing() {
   if(busy||selectingAll)return;
-  selectingAll=true; stopSelection=false; bulkMode=true; acceptSkippedChats=false; selectionErrors.clear(); updateControls();
+  selectingAll=true; stopSelection=false; bulkMode=true; acceptSkippedChats=false; skipFolderProblems=false; acceptMissingFiles=false; selectionErrors.clear(); updateControls();
   document.getElementById('bulk-status').textContent='Scanning all dates…';
   try {
     const previousSelections=new Map(selected);
@@ -85,9 +93,9 @@ async function selectAllMissing() {
 function renderChats() {
   const query=document.getElementById('search').value.toLowerCase();
   const chats=state.chats.filter(c=>c.title.toLowerCase().includes(query));
-  document.getElementById('chats').innerHTML=chats.map(c=>`<label class="chat"><input type="checkbox" data-chat="${escape(c.id)}" ${selected.has(c.id)?'checked':''} ${c.existing||busy||selectingAll?'disabled':''}><span><strong>${escape(c.title)}</strong><small>${escape(new Date(c.updatedAt).toLocaleDateString())} · ${c.existing?'Already in T3':escape(c.assignment)}</small>${c.archived?'<small>Archived in Codex</small>':''}</span></label>`).join('') || '<p>No matching chats.</p>';
+  document.getElementById('chats').innerHTML=chats.map(c=>`<label class="chat"><input type="checkbox" data-chat="${escape(c.id)}" ${selected.has(c.id)?'checked':''} ${c.existing||busy||selectingAll?'disabled':''}><span><strong>${escape(c.title)}</strong><small>${escape(new Date(c.updatedAt).toLocaleDateString())} · ${c.existing?'Already in T3':escape(c.assignment)}</small>${skipFolderProblems&&selected.has(c.id)&&isFolderProblem(selected.get(c.id))?'<small>Skipped: missing folder</small>':''}${c.archived?'<small>Archived in Codex</small>':''}</span></label>`).join('') || '<p>No matching chats.</p>';
   document.querySelectorAll('[data-chat]').forEach(input=>input.addEventListener('change',async()=>{
-    if (!input.checked) { selected.delete(input.dataset.chat);renderReviews();return; }
+    if (!input.checked) { selected.delete(input.dataset.chat);renderChats();renderReviews();return; }
     selected.set(input.dataset.chat,{loading:true});renderReviews();
     await selectChat(input.dataset.chat);renderSelectionErrors();renderChats();renderReviews();
   }));
@@ -124,43 +132,65 @@ function renderAssets(id, c) {
 function renderReviews() {
   const reviews=document.getElementById('reviews');
   const detailsOpen=document.getElementById('bulk-reviews')?.open;
-  reviews.innerHTML=selected.size?[...selected.entries()].map(([id,c])=>c.loading?'<div class="empty">Reading the available conversation and files…</div>':`<article class="review-card" id="review-${escape(id)}" data-review="${escape(id)}"><div class="review-title"><h2>${escape(c.title)}</h2><span class="badge count">${c.messages} available messages · ${c.assets.filter(a=>!a.error).length} files available</span></div><div class="review-content"><details><summary>Check the conversation</summary><small>First message</small><div class="preview-text">${escape(c.first)}</div><small>Last message</small><div class="preview-text">${escape(c.last)}</div></details><label class="field"><span>Use this project folder in T3</span><input type="text" data-root="${escape(id)}" value="${escape(c.destination)}"></label><div data-recovery></div>${renderAssets(id,c)}</div></article>`).join(''):'<div class="empty"><h2>Choose a missing chat.</h2><p>Review its history and files here before preparing the import. Chats already in T3 are left unchanged.</p></div>';
-  if(bulkMode&&selected.size>1)reviews.innerHTML=`<details id="bulk-reviews" ${detailsOpen?'open':''}><summary>Review ${selected.size} selected chats, files and folders</summary>${reviews.innerHTML}</details>`;
+  const entries=[...selected.entries()].filter(([,c])=>c.loading||!skipFolderProblems||!isFolderProblem(c));
+  reviews.innerHTML=entries.length?entries.map(([id,c])=>c.loading?'<div class="empty">Reading the available conversation and files…</div>':`<article class="review-card" id="review-${escape(id)}" data-review="${escape(id)}"><div class="review-title"><h2>${escape(c.title)}</h2><span class="badge count">${c.messages} available messages · ${c.assets.filter(a=>!a.error).length} files available</span></div><div class="review-content"><details><summary>Check the conversation</summary><small>First message</small><div class="preview-text">${escape(c.first)}</div><small>Last message</small><div class="preview-text">${escape(c.last)}</div></details><label class="field"><span>Use this project folder in T3</span><input type="text" data-root="${escape(id)}" value="${escape(c.destination)}"></label><div data-recovery></div>${renderAssets(id,c)}</div></article>`).join(''):selected.size?'<div class="empty"><h2>No chats ready to import.</h2><p>Select a chat or choose a folder for a skipped chat.</p></div>':'<div class="empty"><h2>Choose a missing chat.</h2><p>Review its history and files here before preparing the import. Chats already in T3 are left unchanged.</p></div>';
+  if(bulkMode&&entries.length>1)reviews.innerHTML=`<details id="bulk-reviews" ${detailsOpen?'open':''}><summary>Review ${entries.length} selected chats, files and folders</summary>${reviews.innerHTML}</details>`;
   reviews.querySelectorAll('[data-review]').forEach(card => {
     const c = selected.get(card.dataset.review), input = card.querySelector('[data-root]');
     renderRecovery(card, c);
-    input.addEventListener('input', () => {
-      c.destination = input.value; c.destinationOverride=true;
-      c.folderError=!input.value.trim()||normalizedFolder(input.value)==='/'?'Choose the current project folder.':null;
-      renderRecovery(card, c); renderFolderProblems(); updateControls();
-    });
+    input.addEventListener('change', () => applyFolder(c, input.value));
   });
   reviews.querySelectorAll('[data-asset]').forEach(input=>input.addEventListener('change',()=>{const c=selected.get(input.dataset.id);input.checked?c.assetsSelected.add(input.dataset.asset):c.assetsSelected.delete(input.dataset.asset);updateSelectionSummary();}));
-  const missing=[...selected.values()].flatMap(c=>c.assets?.filter(a=>a.error&&c.assetsSelected.has(a.key))||[]);
-  document.getElementById('missing').innerHTML=missing.length?`<div class="notice"><p>${missing.length} selected ${missing.length===1?'file is':'files are'} unavailable. They will be listed in the receipt.</p><label class="checkline"><input type="checkbox" id="accept-missing"><span>Continue with these missing files recorded.</span></label></div>`:'';
+  renderMissingFiles();
   renderFolderProblems();updateSelectionSummary();updateControls();
 }
+function renderMissingFiles() {
+  const missing=missingAssets();
+  document.getElementById('missing').innerHTML=missing.length?`<div class="notice"><p>${missing.length} selected ${missing.length===1?'file is':'files are'} unavailable. They will be listed in the receipt.</p><label class="checkline"><input type="checkbox" id="accept-missing" ${acceptMissingFiles?'checked':''}><span>Continue with these missing files recorded.</span></label></div>`:'';
+  document.getElementById('accept-missing')?.addEventListener('change',event=>{acceptMissingFiles=event.target.checked;updateControls();});
+}
 function renderFolderProblems() {
-  const problems=[...selected.values()].filter(c=>!c.loading&&(!c.destination.trim()||c.folderError));
-  document.getElementById('folder-problems').innerHTML=problems.length?`<div class="notice"><p>Choose a valid folder for ${problems.length} selected ${problems.length===1?'chat':'chats'} before preparing, or deselect them.</p>${problems.map(c=>`<button data-fix-folder="${escape(c.id)}">${escape(c.title)}: ${escape(c.folderError||'Choose the current project folder.')}</button>`).join('')}</div>`:'';
-  document.querySelectorAll('[data-fix-folder]').forEach(button=>button.addEventListener('click',()=>{
-    const details=document.getElementById('bulk-reviews');if(details)details.open=true;
-    const card=document.getElementById('review-'+button.dataset.fixFolder);card.scrollIntoView({block:'start'});card.querySelector('[data-root]').focus();
+  const problems=folderProblems(), open=document.getElementById('folder-editors')?.open;
+  document.getElementById('folder-problems').innerHTML=problems.length?`<div class="notice"><p><strong>${problems.length} ${problems.length===1?'chat needs':'chats need'} a project folder.</strong></p><p>Choose existing folders below, or skip these chats for now.</p><label class="checkline"><input type="checkbox" id="skip-folder-problems" ${skipFolderProblems?'checked':''}><span>Skip ${problems.length===1?'this chat':`these ${problems.length} chats`} for now<small>Skipped chats and their files won’t be imported. You can try again later.</small></span></label><details id="folder-editors" ${open?'open':''}><summary>View ${problems.length} affected ${problems.length===1?'chat':'chats'} and edit folders</summary>${problems.map(c=>`<div class="folder-choice"><strong>${escape(c.title)}</strong><label><span>Use this project folder in T3</span><input type="text" data-folder-choice="${escape(c.id)}" aria-label="Project folder for ${escape(c.title)}" value="${escape(c.destination)}"></label><small>${escape(c.folderError||'Choose an existing project folder.')}</small><button data-apply-folder="${escape(c.id)}">Use folder</button></div>`).join('')}</details></div>`:'';
+  document.getElementById('skip-folder-problems')?.addEventListener('change',event=>{
+    skipFolderProblems=event.target.checked;
+    if(!skipFolderProblems)acceptMissingFiles=false;
+    renderChats();renderReviews();
+  });
+  document.querySelectorAll('[data-apply-folder]').forEach(button=>button.addEventListener('click',()=>{
+    const id=button.dataset.applyFolder,c=selected.get(id),root=document.querySelector(`[data-folder-choice="${id}"]`).value;
+    applyFolder(c,root);
   }));
 }
+async function applyFolder(c,root) {
+  if(busy||selectingAll||c.checkingFolder)return;
+  const wasProblem=isFolderProblem(c);
+  c.checkingFolder=true;updateControls();
+  try {
+    const result=await api('folder',{root});
+    if(selected.get(c.id)!==c)return;
+    c.destination=root;c.destinationOverride=true;c.folderError=result.folderError;
+    if(!wasProblem&&isFolderProblem(c))skipFolderProblems=false;
+    if(wasProblem&&!isFolderProblem(c))acceptMissingFiles=false;
+  } catch(e) {error(e.message);}
+  finally {c.checkingFolder=false;renderChats();renderReviews();}
+}
 function updateSelectionSummary() {
-  document.getElementById('selected-count').textContent=`${selected.size} ${selected.size===1?'chat':'chats'} selected`;
-  const files=[...selected.values()].flatMap(c=>c.assets?.filter(a=>!a.error&&c.assetsSelected.has(a.key))||[]);
+  const included=importChats(),skipped=skipFolderProblems?folderProblems().length:0;
+  document.getElementById('selected-count').textContent=`${included.length} ${included.length===1?'chat':'chats'} ${skipped?'to import':'selected'}${skipped?` · ${skipped} skipped`:''}`;
+  const files=included.flatMap(c=>c.assets.filter(a=>!a.error&&c.assetsSelected.has(a.key)));
   document.getElementById('selected-files').textContent=`${files.length} files selected · ${bytes(files.reduce((sum,a)=>sum+a.sizeBytes,0))}`;
 }
 async function prepare() {
-  if (busy||selectingAll) return;
+  if (busy||selectingAll||[...selected.values()].some(c=>c.loading||c.checkingFolder)) return;
+  if(!importChats().length)return error('Select at least one chat with an available project folder.');
+  if(!skipFolderProblems&&folderProblems().length)return error('Choose folders for these chats, or select Skip these chats for now.');
   if(selectionErrors.size&&!acceptSkippedChats)return error('Review and acknowledge the chats that could not be selected.');
-  const missing=[...selected.values()].some(c=>c.assets.some(a=>a.error&&c.assetsSelected.has(a.key)));
-  if (missing&&!document.getElementById('accept-missing')?.checked) return error('Review and acknowledge the missing files before preparing.');
+  const missing=missingAssets().length>0;
+  if (missing&&!acceptMissingFiles) return error('Review and acknowledge the missing files before preparing.');
   busy=true;updateControls();renderChats();document.getElementById('prepare').textContent='Preparing files…';
   try {
-    const result=await api('prepare',{acceptMissing:missing,omittedChats:[...selectionErrors.keys()],acceptOmitted:acceptSkippedChats,selections:[...selected.values()].map(c=>({id:c.id,sourceHash:c.sourceHash,root:c.destination,recoverWorkspace:c.recoverWorkspace,...(c.assetsSelected.size===c.assets.length?{}:{assets:[...c.assetsSelected]})}))});
+    const result=await api('prepare',{acceptMissing:missing,omittedChats:[...selectionErrors.keys()],acceptOmitted:acceptSkippedChats,omittedFolderChats:skipFolderProblems?folderProblems().map(c=>({id:c.id,sourceHash:c.sourceHash,root:c.destination})):[],acceptFolderOmissions:skipFolderProblems,selections:importChats().map(c=>({id:c.id,sourceHash:c.sourceHash,root:c.destination,recoverWorkspace:c.recoverWorkspace,...(c.assetsSelected.size===c.assets.length?{}:{assets:[...c.assetsSelected]})}))});
     location.replace(result.url);
   } catch(e) { busy=false;renderChats();renderReviews();error(e.message);document.getElementById('prepare').textContent='Prepare import'; }
 }
